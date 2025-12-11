@@ -5,6 +5,7 @@ import cv2
 import numpy as np
 from PIL import Image
 from ultralytics import YOLO
+import torch  # ← no_grad 사용
 
 app = Flask(__name__)
 
@@ -28,6 +29,20 @@ def load_model(path: str):
 
 
 # -----------------------------
+# 클래스 이름 재정의
+# -----------------------------
+NEW_CLASS_NAMES = {
+    0: "승용차",
+    1: "소형버스",
+    2: "대형버스",
+    3: "트럭",
+    4: "대형트레일러",
+    5: "오토바이",
+    6: "보행자",
+}
+
+
+# -----------------------------
 # 메인 화면
 # -----------------------------
 @app.route("/")
@@ -40,20 +55,6 @@ def index():
         conf=CURRENT_CONF,
         iou=CURRENT_IOU,
     )
-    
-    
-# -----------------------------
-# 클래스 이름 재정의
-# -----------------------------
-NEW_CLASS_NAMES = {
-    0: "승용차",
-    1: "소형버스",
-    2: "대형버스",
-    3: "트럭",
-    4: "대형트레일러",
-    5: "오토바이",
-    6: "보행자",
-}
 
 
 # -----------------------------
@@ -85,19 +86,28 @@ def upload():
     # ---------- 이미지일 때 ----------
     if filename.endswith((".jpg", ".jpeg", ".png")):
         # 이미지 열기
-        img = Image.open(f.stream).convert("RGB")
+        img_pil = Image.open(f.stream).convert("RGB")
+        img = np.array(img_pil)  # HWC, RGB
+
+        # 해상도 너무 크면 줄이기 (메모리 절약)
+        h, w = img.shape[:2]
+        max_w = 1280
+        if w > max_w:
+            ratio = max_w / w
+            img = cv2.resize(img, (max_w, int(h * ratio)))
 
         # 모델 로드
         model = load_model(CURRENT_MODEL_PATH)
 
-        # 추론
-        results = model.predict(
-            source=np.array(img),
-            conf=CURRENT_CONF,
-            iou=CURRENT_IOU,
-            verbose=False,
-        )
-        
+        # 추론 (no_grad로 메모리 사용 줄이기)
+        with torch.no_grad():
+            results = model.predict(
+                source=img,
+                conf=CURRENT_CONF,
+                iou=CURRENT_IOU,
+                verbose=False,
+            )
+
         # 클래스 이름 재정의
         if NEW_CLASS_NAMES:
             results[0].names = NEW_CLASS_NAMES
@@ -105,7 +115,7 @@ def upload():
         # 박스 그리기 (BGR)
         plotted = results[0].plot()
         # RGB로 변환
-        plotted = plotted[:, :, ::-1]
+        plotted = cv2.cvtColor(plotted, cv2.COLOR_BGR2RGB)
 
         # 임시 파일로 저장
         out = tempfile.NamedTemporaryFile(delete=False, suffix=".jpg")
@@ -177,13 +187,25 @@ def generate_video_stream():
         if not ret:
             break
 
+        # 프레임 해상도 줄이기 (메모리 + 속도 절약)
+        h, w = frame.shape[:2]
+        max_w = 960
+        if w > max_w:
+            ratio = max_w / w
+            frame = cv2.resize(frame, (max_w, int(h * ratio)))
+
         # 프레임마다 YOLO 추론
-        results = model.predict(
-            source=frame,
-            conf=CURRENT_CONF,
-            iou=CURRENT_IOU,
-            verbose=False,
-        )
+        with torch.no_grad():
+            results = model.predict(
+                source=frame,
+                conf=CURRENT_CONF,
+                iou=CURRENT_IOU,
+                verbose=False,
+            )
+
+        # 클래스 이름 재정의
+        if NEW_CLASS_NAMES:
+            results[0].names = NEW_CLASS_NAMES
 
         plotted = results[0].plot()  # BGR 프레임 (박스 포함)
 
